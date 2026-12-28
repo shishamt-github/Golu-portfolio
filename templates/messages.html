@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Messages | Golu Kumar Admin</title>
+    <style>
+      :root { color-scheme: light; font-family: system-ui, sans-serif; color: #102a56; background: #f4f7fc; }
+      body { margin: 0; } header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 1rem max(1rem, calc((100% - 58rem) / 2)); background: #102a56; color: white; }
+      header h1 { margin: 0; font-size: 1.25rem; } header a { color: white; }
+      main { width: min(100% - 2rem, 58rem); margin: 2rem auto; }
+      .message { margin: 1rem 0; padding: 1.25rem; border: 1px solid #dce4ef; border-radius: .8rem; background: white; }
+      .message h2 { margin: 0; font-size: 1.1rem; overflow-wrap: anywhere; } time { color: #52647d; font-size: .85rem; }
+      .body { white-space: pre-wrap; overflow-wrap: anywhere; } .contacts { color: #354b6b; overflow-wrap: anywhere; }
+      button { min-height: 2.5rem; padding: .5rem .8rem; border: 1px solid #aab8ca; border-radius: .45rem; background: white; color: #102a56; font: inherit; cursor: pointer; }
+      .delete { color: #b42318; } .empty { padding: 2rem; border: 1px dashed #aab8ca; border-radius: .8rem; text-align: center; }
+      .message-top { display: flex; justify-content: space-between; align-items: start; gap: 1rem; }
+      .filters, .message-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+      .filters { margin: 1.25rem 0; } .message-actions { margin-top: 1rem; }
+      label { font-weight: 600; } select { min-height: 2.5rem; padding: .4rem .6rem; border: 1px solid #aab8ca; border-radius: .45rem; background: white; color: #102a56; font: inherit; }
+      .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+      .status { display: inline-block; margin-top: .5rem; padding: .2rem .55rem; border-radius: 999px; background: #edf2f8; color: #354b6b; font-size: .78rem; font-weight: 600; }
+      .status-new { background: #e8f1ff; color: #174ea6; } .status-messaged { background: #fff3d6; color: #805500; }
+      .status-solved { background: #e4f5ea; color: #176b36; } .status-failed_to_solve { background: #fde9e7; color: #a1261c; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Message inbox</h1>
+      <form method="post" action="/admin/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit">Sign out</button>
+      </form>
+    </header>
+    <main>
+      <form class="filters" method="get" action="/admin">
+        <label for="status-filter">Filter by status</label>
+        <select id="status-filter" name="status">
+          <option value="" {% if not selected_status %}selected{% endif %}>All statuses</option>
+          {% for value, label in message_statuses.items() %}
+            <option value="{{ value }}" {% if selected_status == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit">Apply filter</button>
+      </form>
+      <p>Showing {{ messages|length }}{% if selected_status %} {{ message_statuses[selected_status]|lower }}{% endif %} messages (up to 200).</p>
+      {% if messages %}
+        {% for item in messages %}
+          <article class="message">
+            <div class="message-top">
+              <div>
+                <h2>{{ item.name }}</h2>
+                <time datetime="{{ item.created_at.isoformat() }}">{{ item.created_at.strftime("%b %d, %Y at %I:%M %p %Z") }}</time>
+                <br><span class="status status-{{ item.status }}">{{ message_statuses[item.status] }}</span>
+              </div>
+            </div>
+            <p class="body">{{ item.message }}</p>
+            <p class="contacts">
+              {% if item.instagram %}Instagram: {{ item.instagram }}{% endif %}
+              {% if item.telegram %}{% if item.instagram %} · {% endif %}Telegram: {{ item.telegram }}{% endif %}
+              {% if item.whatsapp %}{% if item.instagram or item.telegram %} · {% endif %}WhatsApp: {{ item.whatsapp }}{% endif %}
+            </p>
+            <div class="message-actions">
+              <form method="post" action="/admin/messages/{{ item.id }}/status">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="filter_status" value="{{ selected_status }}">
+                <label class="visually-hidden" for="status-{{ item.id }}">Message status</label>
+                <select id="status-{{ item.id }}" name="status">
+                  {% for value, label in message_statuses.items() %}
+                    <option value="{{ value }}" {% if item.status == value %}selected{% endif %}>{{ label }}</option>
+                  {% endfor %}
+                </select>
+                <button type="submit">Save status</button>
+              </form>
+              <form method="post" action="/admin/messages/{{ item.id }}/delete" onsubmit="return confirm('Delete this message permanently?')">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button class="delete" type="submit">Delete</button>
+              </form>
+            </div>
+          </article>
+        {% endfor %}
+      {% else %}
+        <p class="empty">No messages yet.</p>
+      {% endif %}
+    </main>
+  </body>
+</html>

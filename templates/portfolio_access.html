@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#102a56">
+    <title>Before you explore | Golu Kumar</title>
+    <style>
+      :root { color-scheme: light; font-family: system-ui, sans-serif; color: #102a56; background: #eaf0f8; }
+      * { box-sizing: border-box; }
+      body { display: grid; min-height: 100vh; margin: 0; place-items: center; padding: 1rem; overflow: hidden; }
+      .blurred-background { position: fixed; inset: -2rem; display: grid; align-content: center; gap: 1.5rem; padding: 10vw; filter: blur(12px); opacity: .7; transform: scale(1.04); pointer-events: none; }
+      .preview-nav, .preview-card { border: 1px solid #ffffffa8; border-radius: 1.2rem; background: #fff; box-shadow: 0 1rem 4rem #102a5620; }
+      .preview-nav { display: flex; justify-content: space-between; padding: 1.4rem 2rem; color: #174ea6; font-size: 1.3rem; font-weight: 700; }
+      .preview-nav span:last-child { color: #657792; font-size: 1rem; }
+      .preview-layout { display: grid; grid-template-columns: 1.2fr .8fr; gap: 1.5rem; }
+      .preview-card { min-height: 12rem; padding: 2rem; }
+      .preview-card.hero { min-height: 18rem; background: linear-gradient(130deg, #fff, #dceaff); }
+      .preview-line { height: .8rem; max-width: 70%; margin: 1rem 0; border-radius: 1rem; background: #bfd0e8; }
+      .preview-line.short { max-width: 40%; } .preview-avatar { width: 7rem; height: 7rem; margin: 2rem auto; border-radius: 50%; background: #9ab8e2; }
+      .screen-cover { position: fixed; inset: 0; background: #0e23433d; backdrop-filter: blur(5px); }
+      .dialog { position: relative; z-index: 1; width: min(100%, 29rem); max-height: calc(100vh - 2rem); overflow: auto; padding: 2rem; border: 1px solid #ffffffbd; border-radius: 1.2rem; background: #fff; box-shadow: 0 1.5rem 5rem #091a3540; }
+      .eyebrow { margin: 0 0 .5rem; color: #e16e32; font-size: .78rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+      h1 { margin: 0; font-size: clamp(1.6rem, 7vw, 2rem); } .intro { margin: .65rem 0 1.4rem; color: #52647d; line-height: 1.5; }
+      .field { margin: 1rem 0; } label { display: block; margin-bottom: .4rem; font-size: .88rem; font-weight: 650; }
+      input { width: 100%; min-height: 2.8rem; padding: .65rem .75rem; border: 1px solid #bdc9d9; border-radius: .55rem; background: white; color: #102a56; font: inherit; }
+      input[type="checkbox"] { width: auto; min-height: auto; margin: 0 .4rem 0 0; }
+      input:focus { outline: 3px solid #8bb5f566; border-color: #356fc2; }
+      .contact-options { display: flex; flex-wrap: wrap; gap: .75rem 1rem; border: 0; padding: 0; }
+      .contact-options legend { margin-bottom: .6rem; font-size: .88rem; font-weight: 650; }
+      .contact-options label { display: inline-flex; align-items: center; margin: 0; font-weight: 500; }
+      .phone-entry { display: flex; align-items: stretch; gap: .5rem; }
+      .phone-entry input { min-width: 0; flex: 1; }
+      .country-prefix { display: grid; min-width: 3.8rem; place-items: center; border: 1px solid #bdc9d9; border-radius: .55rem; background: #f4f7fc; font-weight: 650; }
+      .hint { margin: .35rem 0 0; color: #657792; font-size: .78rem; }
+      button { width: 100%; min-height: 3rem; margin-top: .5rem; border: 0; border-radius: .6rem; background: #102a56; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+      button:disabled { opacity: .65; cursor: wait; } .error { min-height: 1.3rem; margin: .65rem 0 0; color: #b42318; font-size: .85rem; }
+      @media (max-width: 600px) { .preview-layout { grid-template-columns: 1fr; } .preview-card:not(.hero) { display: none; } .dialog { padding: 1.4rem; } .preview-nav span:last-child { display: none; } }
+    </style>
+    <script>
+      document.addEventListener("DOMContentLoaded", () => {
+        const form = document.querySelector("#access-form");
+        form.querySelectorAll('input[name="contact_methods"]').forEach((checkbox) => {
+          const field = document.querySelector(`#${checkbox.value}-field`);
+          const input = field.querySelector("input");
+          const updateField = () => {
+            field.hidden = !checkbox.checked;
+            input.disabled = !checkbox.checked;
+            if (!checkbox.checked) input.value = "";
+          };
+          checkbox.addEventListener("change", updateField);
+          updateField();
+        });
+      });
+    </script>
+  </head>
+  <body>
+    <div class="blurred-background" aria-hidden="true">
+      <div class="preview-nav"><span>GK.</span><span>About / Education / Skills / Projects</span></div>
+      <div class="preview-layout">
+        <div class="preview-card hero">
+          <div class="preview-line short"></div><div class="preview-line"></div>
+          <div class="preview-line"></div><div class="preview-line short"></div>
+        </div>
+        <div class="preview-card"><div class="preview-avatar"></div></div>
+      </div>
+      <div class="preview-layout">
+        <div class="preview-card"><div class="preview-line"></div><div class="preview-line short"></div></div>
+        <div class="preview-card"><div class="preview-line"></div><div class="preview-line short"></div></div>
+      </div>
+    </div>
+    <div class="screen-cover" aria-hidden="true"></div>
+    <main class="dialog" role="dialog" aria-modal="true" aria-labelledby="access-title" aria-describedby="access-description">
+      <p class="eyebrow">A quick hello first</p>
+      <h1 id="access-title">Before you explore</h1>
+      {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+      <form id="access-form" method="post" action="/portfolio-access">
+        <div class="field">
+          <label for="visitor-name">Your name</label>
+          <input id="visitor-name" name="name" type="text" autocomplete="name" maxlength="80" value="{{ form_data.name }}" required>
+        </div>
+        <fieldset class="field contact-options">
+          <legend>Choose the contact method(s) you want to share</legend>
+          <label><input name="contact_methods" type="checkbox" value="instagram" aria-controls="instagram-field" {% if "instagram" in selected_contacts %}checked{% endif %}> Instagram</label>
+          <label><input name="contact_methods" type="checkbox" value="telegram" aria-controls="telegram-field" {% if "telegram" in selected_contacts %}checked{% endif %}> Telegram</label>
+          <label><input name="contact_methods" type="checkbox" value="whatsapp" aria-controls="whatsapp-field" {% if "whatsapp" in selected_contacts %}checked{% endif %}> WhatsApp</label>
+        </fieldset>
+        <div class="field" id="instagram-field" {% if "instagram" not in selected_contacts %}hidden{% endif %}>
+          <label for="visitor-instagram">Instagram username</label>
+          <input id="visitor-instagram" name="instagram" type="text" autocomplete="off" placeholder="@yourname" maxlength="79" value="{{ form_data.instagram }}" {% if "instagram" not in selected_contacts %}disabled{% endif %}>
+        </div>
+        <div class="field" id="telegram-field" {% if "telegram" not in selected_contacts %}hidden{% endif %}>
+          <label for="visitor-telegram">Telegram username</label>
+          <input id="visitor-telegram" name="telegram" type="text" autocomplete="off" placeholder="@yourname" maxlength="79" value="{{ form_data.telegram }}" {% if "telegram" not in selected_contacts %}disabled{% endif %}>
+        </div>
+        <div class="field" id="whatsapp-field" {% if "whatsapp" not in selected_contacts %}hidden{% endif %}>
+          <label for="visitor-whatsapp">WhatsApp number</label>
+          <div class="phone-entry">
+            <span class="country-prefix" aria-label="Country calling code plus 91">+91</span>
+            <input id="visitor-whatsapp" name="whatsapp_number" type="tel" inputmode="numeric" autocomplete="tel-national" placeholder="10-digit number" maxlength="10" value="{{ form_data.whatsapp }}" {% if "whatsapp" not in selected_contacts %}disabled{% endif %}>
+          </div>
+          <p class="hint">Enter your 10-digit number. The +91 country code is added automatically.</p>
+        </div>
+        <button type="submit">View portfolio</button>
+      </form>
+    </main>
+  </body>
+</html>
