@@ -351,6 +351,7 @@ def admin_messages(request: Request, status: str | None = None):
     redirect = require_admin(request)
     if redirect:
         return redirect
+    status = status or None
     if status is not None and status not in MESSAGE_STATUSES:
         raise HTTPException(status_code=400, detail="Unknown message status.")
     try:

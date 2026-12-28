@@ -80,7 +80,7 @@
           <input id="visitor-name" name="name" type="text" autocomplete="name" maxlength="80" value="{{ form_data.name }}" required>
         </div>
         <fieldset class="field contact-options">
-          <legend>Choose the contact method(s) you want to share</legend>
+          <legend>Choose any one contact method which you jave</legend>
           <label><input name="contact_methods" type="checkbox" value="instagram" aria-controls="instagram-field" {% if "instagram" in selected_contacts %}checked{% endif %}> Instagram</label>
           <label><input name="contact_methods" type="checkbox" value="telegram" aria-controls="telegram-field" {% if "telegram" in selected_contacts %}checked{% endif %}> Telegram</label>
           <label><input name="contact_methods" type="checkbox" value="whatsapp" aria-controls="whatsapp-field" {% if "whatsapp" in selected_contacts %}checked{% endif %}> WhatsApp</label>

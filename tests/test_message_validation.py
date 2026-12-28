@@ -145,6 +145,7 @@ class MessageStorageTests(unittest.TestCase):
             )
             response = client.get("/admin?status=new")
             solved_response = client.get("/admin?status=solved")
+            all_statuses_response = client.get("/admin?status=")
 
         self.assertEqual(login_response.status_code, 303)
         self.assertEqual(response.status_code, 200)
@@ -152,6 +153,8 @@ class MessageStorageTests(unittest.TestCase):
         self.assertIn("New", response.text)
         self.assertIn("Showing 0 solved messages", solved_response.text)
         self.assertNotIn("Test sender", solved_response.text)
+        self.assertEqual(all_statuses_response.status_code, 200)
+        self.assertIn("Test sender", all_statuses_response.text)
 
     @patch("main.storage_client")
     def test_admin_can_update_message_status_and_preserves_filter(self, storage):
