@@ -74,6 +74,10 @@
       <p class="eyebrow">A quick hello first</p>
       <h1 id="access-title">Before you explore</h1>
       {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+      {% if welcome_back %}
+        <p>Welcome back, {{ welcome_back.name }}! Your visitor username is {{ welcome_back.message }}.</p>
+        <a href="/" class="continue-link">Continue to portfolio</a>
+      {% else %}
       <form id="access-form" method="post" action="/portfolio-access">
         <div class="field">
           <label for="visitor-name">Your name</label>
@@ -103,6 +107,7 @@
         </div>
         <button type="submit">View portfolio</button>
       </form>
+      {% endif %}
     </main>
   </body>
 </html>

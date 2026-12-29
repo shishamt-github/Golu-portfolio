@@ -1,19 +1,14 @@
-import json
 import os
 import re
 import unittest
-from io import BytesIO
-from unittest.mock import patch
+from datetime import datetime, timezone
+from unittest.mock import MagicMock, patch
 
-from botocore.exceptions import ClientError
+from pymongo.errors import PyMongoError
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-os.environ.setdefault("AWS_ACCESS_KEY_ID", "test-access-key")
-os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "test-secret-key")
-os.environ.setdefault("AWS_ENDPOINT_URL_S3", "https://storage.example.test")
-os.environ.setdefault("AWS_REGION", "us-east-2")
-os.environ.setdefault("NEON_STORAGE_BUCKET", "test-bucket")
+os.environ.setdefault("MONGODB_URI", "mongodb://localhost:27017/golu_portfolio")
 os.environ.setdefault("ADMIN_PASSWORD", "test-password")
 os.environ.setdefault("SESSION_SECRET", "test-session-secret-that-is-long-enough-123456")
 
@@ -72,8 +67,8 @@ class MessageSubmissionTests(unittest.TestCase):
 
 
 class MessageStorageTests(unittest.TestCase):
-    @patch("main.storage_client")
-    def test_submission_is_saved_as_a_json_object_in_neon_storage(self, storage):
+    @patch("main.messages_collection")
+    def test_submission_is_saved_as_a_mongodb_document(self, collection):
         submission = MessageSubmission(
             name="Golu",
             instagram="golu.kumar",
@@ -83,24 +78,16 @@ class MessageStorageTests(unittest.TestCase):
         result = create_message(submission)
 
         self.assertEqual(result["message"], "Thanks! Your message has been sent.")
-        storage.put_object.assert_called_once()
-        saved = storage.put_object.call_args.kwargs
-        self.assertEqual(saved["Bucket"], "test-bucket")
-        self.assertTrue(saved["Key"].startswith("messages/"))
-        self.assertEqual(saved["ContentType"], "application/json")
-        stored_message = json.loads(saved["Body"])
+        collection.insert_one.assert_called_once()
+        stored_message = collection.insert_one.call_args.args[0]
         self.assertEqual(stored_message["message"], "Hello!")
         self.assertEqual(stored_message["status"], "new")
+        self.assertEqual(stored_message["id"], stored_message["_id"])
+        self.assertIsInstance(stored_message["created_at"], datetime)
 
-    @patch("main.storage_client")
-    def test_storage_errors_are_logged_and_return_service_unavailable(self, storage):
-        storage.put_object.side_effect = ClientError(
-            {
-                "Error": {"Code": "AccessDenied", "Message": "Not authorized"},
-                "ResponseMetadata": {"HTTPStatusCode": 403, "RequestId": "test-request"},
-            },
-            "PutObject",
-        )
+    @patch("main.messages_collection")
+    def test_database_errors_are_logged_and_return_service_unavailable(self, collection):
+        collection.insert_one.side_effect = PyMongoError("test database failure")
         submission = MessageSubmission(
             name="Golu",
             instagram="golu.kumar",
@@ -112,11 +99,10 @@ class MessageStorageTests(unittest.TestCase):
                 create_message(submission)
 
         self.assertEqual(raised.exception.status_code, 503)
-        self.assertIn("AccessDenied", captured.output[0])
-        self.assertIn("test-request", captured.output[0])
+        self.assertIn("MongoDB save message failed", captured.output[0])
 
-    @patch("main.storage_client")
-    def test_admin_inbox_renders_iso_timestamp_from_storage(self, storage):
+    @patch("main.messages_collection")
+    def test_admin_inbox_renders_mongodb_timestamp(self, collection):
         stored_message = {
             "id": "test-message",
             "name": "Test sender",
@@ -124,14 +110,17 @@ class MessageStorageTests(unittest.TestCase):
             "telegram": "",
             "whatsapp": "",
             "message": "Test message",
-            "created_at": "2026-12-28T15:00:00+00:00",
+            "created_at": datetime(2026, 12, 28, 15, 0, tzinfo=timezone.utc),
         }
-        storage.get_paginator.return_value.paginate.return_value = [
-            {"Contents": [{"Key": "messages/test-message.json"}]}
-        ]
-        storage.get_object.side_effect = lambda **_: {
-            "Body": BytesIO(json.dumps(stored_message).encode("utf-8"))
-        }
+
+        def find(query, projection):
+            cursor = MagicMock()
+            cursor.sort.return_value.limit.return_value = (
+                [] if query.get("status") == "solved" else [stored_message]
+            )
+            return cursor
+
+        collection.find.side_effect = find
 
         with TestClient(app, follow_redirects=False) as client:
             login_page = client.get("/admin/login")
@@ -156,28 +145,13 @@ class MessageStorageTests(unittest.TestCase):
         self.assertEqual(all_statuses_response.status_code, 200)
         self.assertIn("Test sender", all_statuses_response.text)
 
-    @patch("main.storage_client")
-    def test_admin_can_update_message_status_and_preserves_filter(self, storage):
-        stored_message = {
-            "id": "00000000-0000-4000-8000-000000000001",
-            "name": "Test sender",
-            "instagram": "test_sender",
-            "telegram": "",
-            "whatsapp": "",
-            "message": "Test message",
-            "status": "new",
-            "created_at": "2026-12-28T15:00:00+00:00",
-        }
-        storage.get_object.return_value = {
-            "Body": BytesIO(json.dumps(stored_message).encode("utf-8"))
-        }
+    @patch("main.messages_collection")
+    def test_admin_can_update_message_status_and_preserves_filter(self, collection):
+        collection.update_one.return_value.matched_count = 1
 
         with TestClient(app, follow_redirects=False) as client:
             login_page = client.get("/admin/login")
-            csrf_token = re.search(
-                r'name="csrf_token" value="([^"]+)"',
-                login_page.text,
-            ).group(1)
+            csrf_token = re.search(r'name="csrf_token" value="([^"]+)"', login_page.text).group(1)
             login_response = client.post(
                 "/admin/login",
                 data={"password": ADMIN_PASSWORD, "csrf_token": csrf_token},
@@ -199,27 +173,23 @@ class MessageStorageTests(unittest.TestCase):
         self.assertEqual(login_response.status_code, 303)
         self.assertEqual(response.status_code, 303)
         self.assertEqual(response.headers["location"], "/admin?status=new")
-        storage.put_object.assert_called_once()
-        saved = storage.put_object.call_args.kwargs
-        self.assertEqual(saved["Key"], "messages/00000000-0000-4000-8000-000000000001.json")
-        self.assertEqual(json.loads(saved["Body"])["status"], "solved")
+        collection.update_one.assert_called_once_with(
+            {"id": "00000000-0000-4000-8000-000000000001"},
+            {"$set": {"status": "solved"}},
+        )
 
 
 class PortfolioAccessTests(unittest.TestCase):
-    @patch("main.storage_client")
-    def test_access_form_saves_sequential_user_and_unlocks_portfolio(self, storage):
-        existing_visitor = {
-            "kind": "portfolio_access",
-            "visitor_number": 1,
-        }
-        storage.get_paginator.return_value.paginate.return_value = [
-            {"Contents": [{"Key": "messages/existing.json"}]}
-        ]
-        storage.get_object.side_effect = lambda **_: {
-            "Body": BytesIO(json.dumps(existing_visitor).encode("utf-8"))
-        }
+    @patch("main.counters_collection")
+    @patch("main.messages_collection")
+    @patch("main.visitor_index_created", False)
+    def test_access_form_saves_sequential_user_and_unlocks_portfolio(
+        self, collection, counters
+    ):
+        collection.find_one.return_value = None
+        counters.find_one_and_update.return_value = {"value": 2}
 
-        with TestClient(app) as client:
+        with TestClient(app, follow_redirects=False) as client:
             gate = client.get("/")
             response = client.post(
                 "/portfolio-access",
@@ -239,23 +209,50 @@ class PortfolioAccessTests(unittest.TestCase):
         self.assertIn('id="instagram-field" hidden', gate.text)
         self.assertIn('id="telegram-field" hidden', gate.text)
         self.assertIn('id="whatsapp-field" hidden', gate.text)
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(portfolio.status_code, 200)
         self.assertIn('id="main-content"', portfolio.text)
-        storage.put_object.assert_called_once()
-        saved = storage.put_object.call_args.kwargs
-        visitor = json.loads(saved["Body"])
-        self.assertEqual(saved["Key"], f"messages/{visitor['id']}.json")
+        collection.insert_one.assert_called_once()
+        visitor = collection.insert_one.call_args.args[0]
         self.assertEqual(visitor["name"], "New visitor")
         self.assertEqual(visitor["instagram"], "@new_visitor")
         self.assertEqual(visitor["message"], "User#2")
         self.assertEqual(visitor["visitor_number"], 2)
+        self.assertEqual(visitor["visitor_contacts"], ["instagram:new_visitor"])
         self.assertEqual(visitor["status"], "new")
 
-    @patch("main.storage_client")
-    def test_access_phone_input_gets_indian_country_code_added(self, storage):
-        storage.get_paginator.return_value.paginate.return_value = []
+    @patch("main.messages_collection")
+    @patch("main.visitor_index_created", False)
+    def test_repeat_contact_is_welcomed_without_creating_another_visitor(self, collection):
+        collection.find_one.return_value = {
+            "name": "Existing visitor",
+            "message": "User#4",
+            "visitor_number": 4,
+        }
 
-        with TestClient(app) as client:
+        with TestClient(app, follow_redirects=False) as client:
+            response = client.post(
+                "/portfolio-access",
+                data={
+                    "name": "Returning visitor",
+                    "instagram": "@EXISTING_VISITOR",
+                    "contact_methods": "instagram",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Welcome back, Existing visitor!", response.text)
+        self.assertIn("visitor username is User#4", response.text)
+        collection.insert_one.assert_not_called()
+
+    @patch("main.counters_collection")
+    @patch("main.messages_collection")
+    @patch("main.visitor_index_created", False)
+    def test_access_phone_input_gets_indian_country_code_added(self, collection, counters):
+        collection.find_one.return_value = None
+        counters.find_one_and_update.return_value = {"value": 1}
+
+        with TestClient(app, follow_redirects=False) as client:
             response = client.post(
                 "/portfolio-access",
                 data={
@@ -265,12 +262,12 @@ class PortfolioAccessTests(unittest.TestCase):
                 },
             )
 
-        self.assertEqual(response.status_code, 200)
-        stored = json.loads(storage.put_object.call_args.kwargs["Body"])
+        self.assertEqual(response.status_code, 303)
+        stored = collection.insert_one.call_args.args[0]
         self.assertEqual(stored["whatsapp"], "+919876543210")
 
-    @patch("main.storage_client")
-    def test_access_request_requires_a_valid_contact(self, storage):
+    @patch("main.messages_collection")
+    def test_access_request_requires_a_valid_contact(self, collection):
         with TestClient(app) as client:
             response = client.post(
                 "/portfolio-access",
@@ -285,7 +282,7 @@ class PortfolioAccessTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 422)
         self.assertNotIn('id="main-content"', gate.text)
-        storage.put_object.assert_not_called()
+        collection.insert_one.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1,21 +1,18 @@
-import json
 import logging
 import os
 import re
 import secrets
-import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID, uuid4
 
-import boto3
-from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 from dotenv import load_dotenv
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from pymongo import MongoClient, ReturnDocument
+from pymongo.errors import DuplicateKeyError, PyMongoError
 from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, field_validator, model_validator
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -24,40 +21,13 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 logger = logging.getLogger(__name__)
 
-AWS_ACCESS_KEY_ID = os.getenv("AWS_ACCESS_KEY_ID", "").strip()
-AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY", "").strip()
-AWS_ENDPOINT_URL_S3 = os.getenv("AWS_ENDPOINT_URL_S3", "").strip()
-AWS_REGION = os.getenv("AWS_REGION", "").strip()
-NEON_STORAGE_BUCKET = os.getenv("NEON_STORAGE_BUCKET", "").strip()
+MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 SESSION_SECRET = os.getenv("SESSION_SECRET", "")
 APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
 
-missing_storage_settings = [
-    name
-    for name, value in (
-        ("AWS_ACCESS_KEY_ID", AWS_ACCESS_KEY_ID),
-        ("AWS_SECRET_ACCESS_KEY", AWS_SECRET_ACCESS_KEY),
-        ("AWS_ENDPOINT_URL_S3", AWS_ENDPOINT_URL_S3),
-        ("AWS_REGION", AWS_REGION),
-        ("NEON_STORAGE_BUCKET", NEON_STORAGE_BUCKET),
-    )
-    if not value
-]
-if missing_storage_settings:
-    raise RuntimeError(
-        "Missing Neon Object Storage settings: "
-        + ", ".join(missing_storage_settings)
-        + ". Set them in your .env file."
-    )
-if (
-    not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])?", NEON_STORAGE_BUCKET)
-    or len(NEON_STORAGE_BUCKET) < 3
-):
-    raise RuntimeError(
-        "NEON_STORAGE_BUCKET must be 3-63 characters, lowercase letters, numbers, "
-        "or hyphens, and start and end with a letter or number."
-    )
+if not MONGODB_URI:
+    raise RuntimeError("MONGODB_URI is required. Set it in your .env file.")
 if not ADMIN_PASSWORD:
     raise RuntimeError("ADMIN_PASSWORD is required. Set it in your .env file.")
 if len(SESSION_SECRET) < 32:
@@ -113,20 +83,11 @@ class PortfolioAccessSubmission(ContactDetails):
 
 
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
-visitor_registration_lock = threading.Lock()
-
-storage_client = boto3.client(
-    "s3",
-    region_name=AWS_REGION,
-    endpoint_url=AWS_ENDPOINT_URL_S3,
-    aws_access_key_id=AWS_ACCESS_KEY_ID,
-    aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
-    config=Config(
-        request_checksum_calculation="when_required",
-        s3={"addressing_style": "path"},
-        retries={"mode": "standard", "total_max_attempts": 4},
-    ),
-)
+mongo_client = MongoClient(MONGODB_URI, serverSelectionTimeoutMS=5000)
+database = mongo_client.get_default_database(default="golu_portfolio")
+messages_collection = database["messages"]
+counters_collection = database["counters"]
+visitor_index_created = False
 
 
 def csrf_token(request: Request) -> str:
@@ -149,44 +110,48 @@ def require_admin(request: Request) -> RedirectResponse | None:
     return None
 
 
-def storage_error(error: BotoCoreError | ClientError, operation: str) -> HTTPException:
-    if isinstance(error, ClientError):
-        response_error = error.response.get("Error", {})
-        error_code = response_error.get("Code", "unknown")
-        status_code = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", "unknown")
-        request_id = error.response.get("ResponseMetadata", {}).get("RequestId", "unknown")
-        logger.error(
-            "Neon Object Storage %s failed: code=%s http_status=%s request_id=%s message=%s",
-            operation,
-            error_code,
-            status_code,
-            request_id,
-            response_error.get("Message", "unknown"),
-        )
-    else:
-        logger.error(
-            "Neon Object Storage %s failed: %s: %s",
-            operation,
-            type(error).__name__,
-            error,
-        )
+def database_error(error: PyMongoError, operation: str) -> HTTPException:
+    logger.error("MongoDB %s failed: %s: %s", operation, type(error).__name__, error)
     return HTTPException(status_code=503, detail="The message service is temporarily unavailable.")
 
 
-def next_visitor_number() -> int:
-    visitor_numbers = []
-    paginator = storage_client.get_paginator("list_objects_v2")
-    for page in paginator.paginate(Bucket=NEON_STORAGE_BUCKET, Prefix="messages/"):
-        for item in page.get("Contents", []):
-            response = storage_client.get_object(
-                Bucket=NEON_STORAGE_BUCKET,
-                Key=item["Key"],
-            )
-            with response["Body"] as body:
-                message = json.loads(body.read().decode("utf-8"))
-            if message.get("kind") == "portfolio_access":
-                visitor_numbers.append(int(message["visitor_number"]))
-    return max(visitor_numbers, default=0) + 1
+def ensure_visitor_index() -> None:
+    global visitor_index_created
+    if not visitor_index_created:
+        messages_collection.create_index(
+            "visitor_contacts",
+            unique=True,
+            partialFilterExpression={
+                "kind": "portfolio_access",
+                "visitor_contacts": {"$exists": True},
+            },
+            name="unique_visitor_contacts",
+        )
+        visitor_index_created = True
+
+
+def contact_keys(submission: ContactDetails) -> list[str]:
+    keys = []
+    for method in ("instagram", "telegram", "whatsapp"):
+        value = getattr(submission, method).strip()
+        if value:
+            normalized = re.sub(r"\D", "", value) if method == "whatsapp" else value.casefold().lstrip("@")
+            keys.append(f"{method}:{normalized}")
+    return keys
+
+
+def welcome_back(request: Request, visitor: dict, form_data: dict, selected_contacts: set[str]):
+    request.session["portfolio_access_granted"] = True
+    return templates.TemplateResponse(
+        request=request,
+        name="portfolio_access.html",
+        context={
+            "error": "",
+            "form_data": form_data,
+            "selected_contacts": selected_contacts,
+            "welcome_back": visitor,
+        },
+    )
 
 
 app = FastAPI(title="Golu Portfolio Messaging")
@@ -229,20 +194,16 @@ def javascript():
 def create_message(submission: MessageSubmission) -> dict[str, str]:
     message_id = str(uuid4())
     message = {
+        "_id": message_id,
         "id": message_id,
         **submission.model_dump(),
         "status": "new",
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(timezone.utc),
     }
     try:
-        storage_client.put_object(
-            Bucket=NEON_STORAGE_BUCKET,
-            Key=f"messages/{message_id}.json",
-            Body=json.dumps(message, ensure_ascii=False).encode("utf-8"),
-            ContentType="application/json",
-        )
-    except (BotoCoreError, ClientError) as error:
-        raise storage_error(error, "put message") from error
+        messages_collection.insert_one(message)
+    except PyMongoError as error:
+        raise database_error(error, "save message") from error
     return {"message": "Thanks! Your message has been sent."}
 
 
@@ -287,27 +248,46 @@ def request_portfolio_access(
             status_code=422,
         )
 
-    with visitor_registration_lock:
+    try:
+        ensure_visitor_index()
+        visitor_contacts = contact_keys(submission)
+        existing_visitor = messages_collection.find_one(
+            {"kind": "portfolio_access", "visitor_contacts": {"$in": visitor_contacts}},
+            sort=[("visitor_number", 1)],
+        )
+        if existing_visitor:
+            return welcome_back(request, existing_visitor, form_data, selected_contacts)
+
+        visitor_number = counters_collection.find_one_and_update(
+            {"_id": "visitor_number"},
+            {"$inc": {"value": 1}},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )["value"]
+        message_id = str(uuid4())
+        visitor = {
+            "_id": message_id,
+            "id": message_id,
+            **submission.model_dump(),
+            "kind": "portfolio_access",
+            "visitor_number": visitor_number,
+            "visitor_contacts": visitor_contacts,
+            "message": f"User#{visitor_number}",
+            "status": "new",
+            "created_at": datetime.now(timezone.utc),
+        }
         try:
-            visitor_number = next_visitor_number()
-            message_id = str(uuid4())
-            message = {
-                "id": message_id,
-                **submission.model_dump(),
-                "kind": "portfolio_access",
-                "visitor_number": visitor_number,
-                "message": f"User#{visitor_number}",
-                "status": "new",
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            }
-            storage_client.put_object(
-                Bucket=NEON_STORAGE_BUCKET,
-                Key=f"messages/{message_id}.json",
-                Body=json.dumps(message, ensure_ascii=False).encode("utf-8"),
-                ContentType="application/json",
+            messages_collection.insert_one(visitor)
+        except DuplicateKeyError:
+            existing_visitor = messages_collection.find_one(
+                {"kind": "portfolio_access", "visitor_contacts": {"$in": visitor_contacts}},
+                sort=[("visitor_number", 1)],
             )
-        except (BotoCoreError, ClientError) as error:
-            raise storage_error(error, "save portfolio access request") from error
+            if not existing_visitor:
+                raise
+            return welcome_back(request, existing_visitor, form_data, selected_contacts)
+    except PyMongoError as error:
+        raise database_error(error, "save portfolio access request") from error
     request.session["portfolio_access_granted"] = True
     return RedirectResponse("/", status_code=303)
 
@@ -354,27 +334,21 @@ def admin_messages(request: Request, status: str | None = None):
     status = status or None
     if status is not None and status not in MESSAGE_STATUSES:
         raise HTTPException(status_code=400, detail="Unknown message status.")
+    if status == "new":
+        query = {"$or": [{"status": "new"}, {"status": {"$exists": False}}]}
+    else:
+        query = {"status": status} if status is not None else {}
     try:
-        messages = []
-        paginator = storage_client.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=NEON_STORAGE_BUCKET, Prefix="messages/"):
-            for item in page.get("Contents", []):
-                response = storage_client.get_object(
-                    Bucket=NEON_STORAGE_BUCKET,
-                    Key=item["Key"],
-                )
-                with response["Body"] as body:
-                    message = json.loads(body.read().decode("utf-8"))
-                message["created_at"] = datetime.fromisoformat(message["created_at"])
-                if message.get("status") not in MESSAGE_STATUSES:
-                    message["status"] = "new"
-                messages.append(message)
-        messages.sort(key=lambda item: (item["created_at"], item["id"]), reverse=True)
-        if status is not None:
-            messages = [message for message in messages if message["status"] == status]
-        messages = messages[:200]
-    except (BotoCoreError, ClientError) as error:
-        raise storage_error(error, "read messages") from error
+        messages = list(
+            messages_collection.find(query, {"_id": 0})
+            .sort([("created_at", -1), ("id", -1)])
+            .limit(200)
+        )
+        for message in messages:
+            if message.get("status") not in MESSAGE_STATUSES:
+                message["status"] = "new"
+    except PyMongoError as error:
+        raise database_error(error, "read messages") from error
     return templates.TemplateResponse(
         request=request,
         name="messages.html",
@@ -404,20 +378,12 @@ def update_message_status(
     if filter_status and filter_status not in MESSAGE_STATUSES:
         raise HTTPException(status_code=422, detail="Unknown message filter.")
 
-    key = f"messages/{message_id}.json"
     try:
-        response = storage_client.get_object(Bucket=NEON_STORAGE_BUCKET, Key=key)
-        with response["Body"] as body:
-            message = json.loads(body.read().decode("utf-8"))
-        message["status"] = status
-        storage_client.put_object(
-            Bucket=NEON_STORAGE_BUCKET,
-            Key=key,
-            Body=json.dumps(message, ensure_ascii=False).encode("utf-8"),
-            ContentType="application/json",
-        )
-    except (BotoCoreError, ClientError) as error:
-        raise storage_error(error, "update message status") from error
+        result = messages_collection.update_one({"id": str(message_id)}, {"$set": {"status": status}})
+    except PyMongoError as error:
+        raise database_error(error, "update message status") from error
+    if not result.matched_count:
+        raise HTTPException(status_code=404, detail="Message not found.")
 
     location = f"/admin?status={filter_status}" if filter_status else "/admin"
     return RedirectResponse(location, status_code=303)
@@ -434,12 +400,11 @@ def delete_message(
         return redirect
     require_csrf(request, submitted_csrf)
     try:
-        storage_client.delete_object(
-            Bucket=NEON_STORAGE_BUCKET,
-            Key=f"messages/{message_id}.json",
-        )
-    except (BotoCoreError, ClientError) as error:
-        raise storage_error(error, "delete message") from error
+        result = messages_collection.delete_one({"id": str(message_id)})
+    except PyMongoError as error:
+        raise database_error(error, "delete message") from error
+    if not result.deleted_count:
+        raise HTTPException(status_code=404, detail="Message not found.")
     return RedirectResponse("/admin", status_code=303)
 
 
